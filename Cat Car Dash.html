@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Cat Car Dash</title>
+<meta name="claude:search" content="A bright blocky 3D driving game where a hooded girl drives an orange car with a white cat riding shotgun and a bear plush on the dashboard. Steer between three lanes, collect cola bottles and dodge cones and barrels. Move with arrow keys, A and D, or tap the left and right side of the screen. Built with Three.js." />
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:light}
+html,body{margin:0;height:100%;overflow:hidden;background:#8ad8ff;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#1d2a38}
+canvas{display:block;touch-action:none}
+.hud{position:fixed;top:calc(12px + env(safe-area-inset-top,0px));display:flex;gap:8px;flex-wrap:wrap;pointer-events:none}
+.hud.left{left:12px}
+.hud.right{right:12px;justify-content:flex-end}
+.chip{background:#ffffff;border:3px solid #1d2a38;border-radius:10px;padding:6px 12px;font-weight:800;font-size:17px;box-shadow:0 4px 0 #1d2a38;white-space:nowrap}
+.overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(138,216,255,.55)}
+.overlay.hidden{display:none}
+.card{background:#ffffff;border:4px solid #1d2a38;border-radius:14px;padding:26px 22px;max-width:320px;text-align:center;box-shadow:0 8px 0 #1d2a38;margin:16px}
+.card h1{margin:0 0 8px;font-size:30px;font-weight:900}
+.card p{margin:0 0 18px;line-height:1.45}
+.card button{background:#43c35b;color:#fff;border:3px solid #1d2a38;border-radius:10px;padding:12px 30px;font-size:19px;font-weight:900;box-shadow:0 5px 0 #1d2a38;cursor:pointer}
+.card button:active{transform:translateY(3px);box-shadow:0 2px 0 #1d2a38}
+.card button:focus-visible{outline:3px solid #f08a4b;outline-offset:3px}
+.pop{position:fixed;transform:translate(-50%,-50%);font-weight:900;font-size:24px;color:#ffb300;pointer-events:none;text-shadow:2px 2px 0 #1d2a38;animation:up .9s ease-out forwards}
+@keyframes up{to{transform:translate(-50%,-150%);opacity:0}}
+</style>
+</head>
+<body>
+<div class="hud left"><div class="chip" id="score">🏁 0 m</div><div class="chip" id="bottles">🥤 0</div></div>
+<div class="hud right"><div class="chip" id="lives">❤️ 3</div><div class="chip" id="speed">💨 0 km/h</div></div>
+
+<div class="overlay" id="menu">
+  <div class="card"><h1>Cat Car Dash</h1><p>Steer with the arrow keys, A and D, or tap the left and right side of the screen. Grab cola bottles and dodge cones and barrels!</p><button id="startBtn">Start driving</button></div>
+</div>
+<div class="overlay hidden" id="end">
+  <div class="card"><h1 id="endTitle"></h1><p id="endText"></p><button id="againBtn">Drive again</button></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const SKIN = 0xfbd9b5, HOOD = 0xf08a4b, HOOD_DARK = 0xd46b30, HAIR = 0xe9a86a, WHITE = 0xffffff;
+const LANES = [-2.6, 0, 2.6];
+const ROUND_LIVES = 3;
+
+// ---------- Scene ----------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x8ad8ff);
+scene.fog = new THREE.Fog(0x8ad8ff, 40, 110);
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 300);
+const renderer = new THREE.WebGLRenderer({antialias: true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x6b8f5a, 1.0));
+const sun = new THREE.DirectionalLight(0xffffff, 1.0);
+sun.position.set(-8, 16, 6);
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+Object.assign(sun.shadow.camera, {left: -18, right: 18, top: 18, bottom: -18, far: 60});
+sun.shadow.camera.position.set(0, 0, 0);
+scene.add(sun);
+scene.add(sun.target);
+
+// ---------- Helpers ----------
+const matCache = {};
+function mat(c) {
+  if (!matCache[c]) matCache[c] = new THREE.MeshStandardMaterial({color: c, roughness: 0.6, metalness: 0});
+  return matCache[c];
+}
+function blk(parent, w, h, d, color, x = 0, y = 0, z = 0) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(color));
+  m.position.set(x, y, z);
+  m.castShadow = m.receiveShadow = true;
+  parent.add(m);
+  return m;
+}
+
+// ---------- Environment ----------
+const grass = new THREE.Mesh(new THREE.PlaneGeometry(160, 400), mat(0x6cc94a));
+grass.rotation.x = -Math.PI / 2;
+grass.position.set(0, -0.05, -100);
+grass.receiveShadow = true;
+scene.add(grass);
+
+const rc = document.createElement('canvas');
+rc.width = 64; rc.height = 512;
+const rg = rc.getContext('2d');
+rg.fillStyle = '#3a3f47'; rg.fillRect(0, 0, 64, 512);
+rg.fillStyle = '#ffffff';
+rg.fillRect(3, 0, 2, 512); rg.fillRect(59, 0, 2, 512);      // road edges
+for (let y = 0; y < 512; y += 128) { rg.fillRect(22, y, 2, 64); rg.fillRect(40, y, 2, 64); } // dashed lane lines
+const roadTex = new THREE.CanvasTexture(rc);
+roadTex.wrapS = roadTex.wrapT = THREE.RepeatWrapping;
+roadTex.repeat.set(1, 40);
+const road = new THREE.Mesh(new THREE.PlaneGeometry(9, 400), new THREE.MeshStandardMaterial({map: roadTex, roughness: 0.9}));
+road.rotation.x = -Math.PI / 2;
+road.position.set(0, 0, -100);
+road.receiveShadow = true;
+scene.add(road);
+
+// ---------- Car (blocky, with girl driver and cat passenger) ----------
+const car = new THREE.Group();
+scene.add(car);
+const carBody = new THREE.Group();
+car.add(carBody);
+blk(carBody, 2.0, 0.6, 3.4, HOOD, 0, 0.6, 0);             // chassis
+blk(carBody, 1.6, 0.6, 1.8, HOOD_DARK, 0, 1.2, -0.1);     // cabin
+blk(carBody, 1.5, 0.5, 0.05, 0x7fd6ff, 0, 1.2, -1.0);     // windshield
+blk(carBody, 1.5, 0.5, 0.05, 0x7fd6ff, 0, 1.2, 0.8);      // rear window
+blk(carBody, 0.3, 0.2, 0.1, 0xffe27a, -0.65, 0.6, -1.72); // headlights
+blk(carBody, 0.3, 0.2, 0.1, 0xffe27a, 0.65, 0.6, -1.72);
+blk(carBody, 0.3, 0.2, 0.1, 0xd32f2f, -0.65, 0.6, 1.72);  // tail lights
+blk(carBody, 0.3, 0.2, 0.1, 0xd32f2f, 0.65, 0.6, 1.72);
+const wheels = [];
+for (const [x, z] of [[-1.05, -1.1], [1.05, -1.1], [-1.05, 1.1], [1.05, 1.1]]) {
+  const w = new THREE.Group();
+  w.position.set(x, 0.35, z);
+  carBody.add(w);
+  const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 0.3, 14), mat(0x222222));
+  tire.rotation.z = Math.PI / 2;
+  tire.castShadow = true;
+  w.add(tire);
+  wheels.push(w);
+}
+// driver (hood up, long hair)
+const driver = new THREE.Group();
+driver.position.set(-0.42, 1.75, -0.1);
+carBody.add(driver);
+blk(driver, 0.6, 0.6, 0.6, SKIN);
+blk(driver, 0.7, 0.2, 0.7, HOOD, 0, 0.4, 0);
+blk(driver, 0.2, 0.2, 0.2, HOOD, -0.25, 0.5, 0);
+blk(driver, 0.2, 0.2, 0.2, HOOD, 0.25, 0.5, 0);
+blk(driver, 0.7, 0.8, 0.15, HAIR, 0, -0.1, 0.35);
+blk(driver, 0.08, 0.1, 0.02, 0x2b1a10, -0.14, 0.02, -0.31);
+blk(driver, 0.08, 0.1, 0.02, 0x2b1a10, 0.14, 0.02, -0.31);
+// cat passenger
+const cat = new THREE.Group();
+cat.position.set(0.45, 1.5, 0.1);
+carBody.add(cat);
+blk(cat, 0.7, 0.5, 0.6, WHITE, 0, 0.25, 0);
+blk(cat, 0.55, 0.5, 0.5, WHITE, 0, 0.7, -0.1);
+blk(cat, 0.15, 0.15, 0.1, WHITE, -0.18, 1.0, -0.1);
+blk(cat, 0.15, 0.15, 0.1, WHITE, 0.18, 1.0, -0.1);
+blk(cat, 0.08, 0.04, 0.02, 0x333333, -0.12, 0.76, -0.36);
+blk(cat, 0.08, 0.04, 0.02, 0x333333, 0.12, 0.76, -0.36);
+// bear plush on the dashboard
+const plush = new THREE.Group();
+plush.position.set(0.5, 1.5, -0.75);
+carBody.add(plush);
+blk(plush, 0.36, 0.36, 0.36, HOOD, 0, 0.18, 0);
+blk(plush, 0.14, 0.14, 0.14, HOOD, -0.14, 0.42, 0);
+blk(plush, 0.14, 0.14, 0.14, HOOD, 0.14, 0.42, 0);
+
+// ---------- Objects ----------
+function makeBottle() {
+  const g = new THREE.Group();
+  blk(g, 0.36, 0.9, 0.36, 0x4e2a1a, 0, 0.45, 0);
+  blk(g, 0.38, 0.3, 0.38, WHITE, 0, 0.4, 0);
+  blk(g, 0.4, 0.12, 0.4, 0xd32f2f, 0, 0.96, 0);
+  return g;
+}
+function makeCone() {
+  const g = new THREE.Group();
+  blk(g, 0.6, 0.1, 0.6, 0x1d2a38, 0, 0.05, 0);
+  const c = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.34, 0.9, 10), mat(0xff7043));
+  c.position.y = 0.5; c.castShadow = true; g.add(c);
+  const band = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.27, 0.12, 10), mat(WHITE));
+  band.position.y = 0.5; g.add(band);
+  return g;
+}
+function makeBarrel() {
+  const g = new THREE.Group();
+  const b = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 1.0, 14), mat(0x3d6fd6));
+  b.position.y = 0.5; b.castShadow = true; g.add(b);
+  blk(g, 0.95, 0.08, 0.95, 0x1d2a38, 0, 0.25, 0);
+  blk(g, 0.95, 0.08, 0.95, 0x1d2a38, 0, 0.75, 0);
+  return g;
+}
+function makeTree(side) {
+  const g = new THREE.Group();
+  blk(g, 0.5, 1.8, 0.5, 0x8d5a3b, 0, 0.9, 0);
+  blk(g, 2.2, 1.6, 2.2, 0x3f9d4a, 0, 2.6, 0);
+  blk(g, 1.4, 1.1, 1.4, 0x4caf50, 0, 3.6, 0);
+  g.userData.side = side;
+  return g;
+}
+
+const objs = [];
+function addObj(kind, lane, z) {
+  const g = kind === 'bottle' ? makeBottle() : kind === 'cone' ? makeCone() : kind === 'barrel' ? makeBarrel() : makeTree(lane);
+  if (kind === 'tree') g.position.set(lane, 0, z);
+  else g.position.set(LANES[lane], 0, z);
+  scene.add(g);
+  objs.push({kind, g, lane});
+}
+function removeObj(i) {
+  scene.remove(objs[i].g);
+  objs.splice(i, 1);
+}
+function spawnRow() {
+  if (Math.random() < 0.5) {
+    const lane = Math.floor(Math.random() * 3);
+    for (let i = 0; i < 3; i++) addObj('bottle', lane, -150 - i * 4);
+  } else {
+    const lanes = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, Math.random() < 0.4 ? 2 : 1);
+    for (const l of lanes) addObj(Math.random() < 0.5 ? 'cone' : 'barrel', l, -150);
+  }
+}
+
+// ---------- Game state ----------
+let running = false, speed = 0, dist = 0, lives = ROUND_LIVES, bottles = 0, lane = 1;
+let carX = 0, invuln = 0, spawnT = 0, treeT = 0, elapsed = 0, best = 0;
+const scoreEl = document.getElementById('score');
+const bottlesEl = document.getElementById('bottles');
+const livesEl = document.getElementById('lives');
+const speedEl = document.getElementById('speed');
+const menu = document.getElementById('menu');
+const endEl = document.getElementById('end');
+const endTitle = document.getElementById('endTitle');
+const endText = document.getElementById('endText');
+
+function score() { return Math.floor(dist) + bottles * 10; }
+function refreshHud() {
+  scoreEl.textContent = `🏁 ${Math.floor(dist)} m`;
+  bottlesEl.textContent = `🥤 ${bottles}`;
+  livesEl.textContent = `❤️ ${lives}`;
+  speedEl.textContent = `💨 ${Math.round(speed * 3.6)} km/h`;
+}
+function clearObjs() {
+  while (objs.length) removeObj(0);
+}
+function startGame() {
+  clearObjs();
+  running = true;
+  speed = 16; dist = 0; lives = ROUND_LIVES; bottles = 0; lane = 1; carX = 0;
+  invuln = 0; spawnT = 0.5; treeT = 0; elapsed = 0;
+  car.position.set(0, 0, 0);
+  refreshHud();
+  menu.classList.add('hidden');
+  endEl.classList.add('hidden');
+}
+function endGame() {
+  running = false;
+  best = Math.max(best, score());
+  endTitle.textContent = 'Crash!';
+  endText.textContent = `You drove ${Math.floor(dist)} m and grabbed ${bottles} cola bottles. Score ${score()}, best ${best}.`;
+  endEl.classList.remove('hidden');
+}
+function popText(x, y, z, txt) {
+  const v = new THREE.Vector3(x, y, z).project(camera);
+  const el = document.createElement('div');
+  el.className = 'pop';
+  el.textContent = txt;
+  el.style.left = ((v.x + 1) / 2 * innerWidth) + 'px';
+  el.style.top = ((1 - v.y) / 2 * innerHeight) + 'px';
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 900);
+}
+
+// ---------- Input ----------
+function moveLane(d) {
+  if (!running) return;
+  lane = THREE.MathUtils.clamp(lane + d, 0, 2);
+}
+addEventListener('keydown', e => {
+  if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') { moveLane(-1); e.preventDefault(); }
+  if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') { moveLane(1); e.preventDefault(); }
+});
+renderer.domElement.addEventListener('pointerdown', e => {
+  moveLane(e.clientX < innerWidth / 2 ? -1 : 1);
+});
+document.getElementById('startBtn').onclick = startGame;
+document.getElementById('againBtn').onclick = startGame;
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// ---------- Update ----------
+function update(dt, t) {
+  if (running) {
+    elapsed += dt;
+    speed = Math.min(42, speed + 0.4 * dt);
+    dist += speed * dt;
+    invuln = Math.max(0, invuln - dt);
+    spawnT -= dt;
+    if (spawnT <= 0) {
+      spawnRow();
+      spawnT = Math.max(0.7, 1.5 - elapsed * 0.01);
+    }
+    treeT -= dt;
+    if (treeT <= 0) {
+      const side = Math.random() < 0.5 ? -1 : 1;
+      addObj('tree', side * (7 + Math.random() * 3), -150);
+      treeT = 0.6;
+    }
+  }
+
+  // steer smoothly between lanes
+  const targetX = LANES[lane];
+  carX += (targetX - carX) * Math.min(1, 10 * dt);
+  car.position.x = carX;
+  carBody.rotation.z = (carX - targetX) * 0.05 + (running ? 0 : 0);
+  wheels.forEach(w => w.rotation.x += speed * dt / 0.35);
+  car.position.y = Math.sin(t * 14) * 0.02 * (speed / 40);
+  car.visible = invuln <= 0 || Math.floor(t * 12) % 2 === 0;
+
+  // world scrolls toward the car
+  roadTex.offset.y += speed * dt / 10;
+  for (let i = objs.length - 1; i >= 0; i--) {
+    const o = objs[i];
+    if (running) o.g.position.z += speed * dt;
+    if (o.kind === 'bottle') {
+      o.g.rotation.y += dt * 2.2;
+      o.g.position.y = Math.sin(t * 4 + o.g.position.z) * 0.12;
+    }
+    if (o.g.position.z > 14) { removeObj(i); continue; }
+    if (!running || o.kind === 'tree') continue;
+
+    const dz = Math.abs(o.g.position.z), dx = Math.abs(o.g.position.x - carX);
+    if (dz < 1.4 && dx < 1.2) {
+      if (o.kind === 'bottle') {
+        bottles++;
+        popText(o.g.position.x, 2.2, o.g.position.z, '+10');
+        removeObj(i);
+        refreshHud();
+      } else if (invuln <= 0) {
+        lives--;
+        invuln = 1.6;
+        speed = Math.max(10, speed * 0.5);
+        popText(carX, 3, 0, '-1 ❤️');
+        refreshHud();
+        if (lives <= 0) { endGame(); }
+      }
+    }
+  }
+
+  if (running) refreshHud();
+
+  // chase camera behind the car
+  const want = new THREE.Vector3(carX * 0.6, 4.2, 9.5);
+  camera.position.lerp(want, 1 - Math.exp(-6 * dt));
+  camera.lookAt(carX * 0.6, 1.2, -6);
+  sun.position.set(carX - 8, 16, 6);
+  sun.target.position.set(carX, 0, -4);
+}
+
+// ---------- Loop ----------
+camera.position.set(0, 4.2, 9.5);
+camera.lookAt(0, 1.2, -6);
+refreshHud();
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+  update(dt, now / 1000);
+  renderer.render(scene, camera);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

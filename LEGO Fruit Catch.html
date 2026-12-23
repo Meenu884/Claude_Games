@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>LEGO Fruit Catch</title>
+<style>
+  html,body{margin:0;height:100%;background:#1f4d3a;overflow:hidden;font-family:"Trebuchet MS",Arial,Helvetica,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+  #stage{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
+  #wrap{position:relative;width:min(94vw,calc(94vh*2/3));aspect-ratio:2/3}
+  canvas{width:100%;height:100%;display:block;border-radius:14px;box-shadow:0 0 0 6px #111,0 10px 0 6px #0b2219}
+  #ov{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;background:rgba(10,25,18,.55);border-radius:14px;color:#fff}
+  #ov[hidden]{display:none}
+  #ov h1{margin:0;font-size:clamp(26px,7vw,40px);color:#ffd60a;text-shadow:0 4px 0 #b8860b}
+  #ov p{margin:0;max-width:300px;line-height:1.45;font-size:16px}
+  #btn{font-size:20px;font-weight:bold;padding:12px 34px;border:none;border-radius:10px;background:#e53935;color:#fff;box-shadow:0 6px 0 #8e1c1c;cursor:pointer;font-family:inherit}
+  #btn:active{transform:translateY(4px);box-shadow:0 2px 0 #8e1c1c}
+  #btn:focus-visible{outline:3px solid #ffd60a;outline-offset:4px}
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="wrap">
+    <canvas id="c" width="400" height="600"></canvas>
+    <div id="ov">
+      <h1 id="ttl">LEGO Fruit Catch</h1>
+      <p id="msg">Move the monkey with your mouse, finger or arrow keys. Catch the fruit and dodge the grey rocks!</p>
+      <button id="btn">Start</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const W = 400, H = 600, GROUND = 560;
+const ov = document.getElementById('ov');
+const ttl = document.getElementById('ttl');
+const msg = document.getElementById('msg');
+const btn = document.getElementById('btn');
+
+const FRUITS = [
+  {n:'apple',      c:'#e53935', d:'#8e1c1c'},
+  {n:'orange',     c:'#fb8c00', d:'#9c4b00'},
+  {n:'lemon',      c:'#fdd835', d:'#9e8500'},
+  {n:'grape',      c:'#8e24aa', d:'#4a1260'},
+  {n:'banana',     c:'#ffee58', d:'#a89400'},
+  {n:'strawberry', c:'#ff5252', d:'#9b1b1b'}
+];
+const ROCK = {c:'#9e9e9e', d:'#555'};
+const LEAF = '#2e7d32';
+
+let state = 'menu';
+let best = 0;
+let S = newState();
+let keys = {l:false, r:false};
+let last = performance.now();
+let T = 0;
+
+function newState(){
+  return {x:W/2, tx:W/2, fr:[], fx:[], txt:[], score:0, lives:3, catches:0, lvl:1, spawnT:0.6, bounce:0, mouth:0, shake:0};
+}
+
+/* ---------- LEGO drawing helpers ---------- */
+function rr(x,y,w,h,r){ ctx.beginPath(); ctx.roundRect(x,y,w,h,r); }
+
+function brick(x,y,w,h,c,d,studs=true){
+  ctx.fillStyle = d; rr(x,y+3,w,h,4); ctx.fill();
+  ctx.fillStyle = c; rr(x,y,w,h,4); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,.28)'; rr(x+3,y+3,w-6,4,2); ctx.fill();
+  if(studs){
+    const n = Math.max(1, Math.floor(w/16)), sp = w/n;
+    for(let i=0;i<n;i++){
+      const sx = x + sp*i + sp/2;
+      ctx.fillStyle = d; ctx.beginPath(); ctx.arc(sx,y+1,6,0,Math.PI*2); ctx.fill();
+      ctx.fillStyle = c; ctx.beginPath(); ctx.arc(sx,y,5,0,Math.PI*2); ctx.fill();
+    }
+  }
+}
+
+function drawMonkey(cx, y0, mouthOpen){
+  ctx.lineCap = 'round';
+  // tail
+  ctx.strokeStyle = '#111'; ctx.lineWidth = 9;
+  ctx.beginPath(); ctx.moveTo(cx-18,y0-12); ctx.quadraticCurveTo(cx-60,y0-10,cx-52,y0-50); ctx.stroke();
+  // legs
+  brick(cx-24,y0-16,20,16,'#1a1a1a','#000',false);
+  brick(cx+4,y0-16,20,16,'#1a1a1a','#000',false);
+  // body
+  brick(cx-24,y0-70,48,58,'#1a1a1a','#000');
+  // cream chest
+  ctx.fillStyle = '#f2d7a0';
+  ctx.beginPath(); ctx.ellipse(cx,y0-52,15,20,0,0,Math.PI*2); ctx.fill();
+  // raised arms
+  ctx.strokeStyle = '#1a1a1a'; ctx.lineWidth = 13;
+  ctx.beginPath(); ctx.moveTo(cx-22,y0-62); ctx.lineTo(cx-30,y0-128); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(cx+22,y0-62); ctx.lineTo(cx+30,y0-128); ctx.stroke();
+  ctx.fillStyle = '#111';
+  ctx.beginPath(); ctx.arc(cx-30,y0-128,8,0,Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(cx+30,y0-128,8,0,Math.PI*2); ctx.fill();
+  // head
+  ctx.fillStyle = '#f5deb3';
+  ctx.beginPath(); ctx.arc(cx,y0-96,24,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#1a1a1a';
+  ctx.beginPath(); ctx.arc(cx,y0-96,24,Math.PI*1.08,Math.PI*1.92); ctx.fill();
+  // eyes
+  [cx-9, cx+9].forEach(ex=>{
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(ex,y0-95,5.5,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#111'; ctx.beginPath(); ctx.arc(ex,y0-94,2.8,0,Math.PI*2); ctx.fill();
+  });
+  // nose
+  ctx.fillStyle = '#e8a0a0'; ctx.beginPath(); ctx.arc(cx,y0-86,2.5,0,Math.PI*2); ctx.fill();
+  // mouth
+  if(mouthOpen){
+    ctx.fillStyle = '#7f0000';
+    ctx.beginPath(); ctx.ellipse(cx,y0-76,7,6,0,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#ff8a80';
+    ctx.beginPath(); ctx.ellipse(cx,y0-74,4,2.5,0,0,Math.PI*2); ctx.fill();
+  } else {
+    ctx.strokeStyle = '#5d2b1a'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(cx,y0-80,6,0.15*Math.PI,0.85*Math.PI); ctx.stroke();
+  }
+}
+
+function drawFruit(f){
+  ctx.save(); ctx.translate(f.x,f.y); ctx.rotate(f.rot);
+  if(f.bad){
+    brick(-15,-13,30,26,ROCK.c,ROCK.d);
+    ctx.strokeStyle = '#333'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(-6,-7); ctx.lineTo(0,0); ctx.lineTo(-4,7); ctx.stroke();
+  } else if(f.t.n === 'banana'){
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = f.t.d; ctx.lineWidth = 15;
+    ctx.beginPath(); ctx.arc(0,-10,17,0.15*Math.PI,0.85*Math.PI); ctx.stroke();
+    ctx.strokeStyle = f.t.c; ctx.lineWidth = 11; ctx.stroke();
+  } else {
+    const r = f.t.n === 'strawberry' ? 14 : 15;
+    ctx.fillStyle = f.t.d; ctx.beginPath(); ctx.arc(0,3,r,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle = f.t.c; ctx.beginPath(); ctx.arc(0,0,r,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.35)'; ctx.beginPath(); ctx.arc(-5,-5,4,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle = LEAF; ctx.fillRect(-2,-r-6,4,7);
+  }
+  ctx.restore();
+}
+
+function drawGround(){
+  ctx.fillStyle = '#f4f4f4'; ctx.fillRect(0,GROUND,W,H-GROUND);
+  ctx.fillStyle = '#d9d9d9'; ctx.fillRect(0,GROUND+36,W,H-GROUND-36);
+  ctx.fillStyle = '#e6e6e6';
+  for(let x=12;x<W;x+=24){ ctx.beginPath(); ctx.arc(x,GROUND+52,3,0,Math.PI*2); ctx.fill(); }
+  ctx.fillStyle = '#ffffff'; ctx.fillRect(0,GROUND,W,4);
+}
+
+function drawClouds(){
+  [[40,90],[220,60],[320,150]].forEach(([x0,y],i)=>{
+    const x = ((x0 + T*(8+i*4)) % (W+120)) - 60;
+    brick(x,y,54,16,'#ffffff','#c9e6f7');
+    brick(x+14,y-14,30,14,'#ffffff','#c9e6f7');
+  });
+}
+
+function burst(x,y,c){
+  for(let i=0;i<12;i++) S.fx.push({x,y,vx:(Math.random()-.5)*220,vy:-Math.random()*220-40,life:.7,c});
+}
+function popText(x,y,t,c){ S.txt.push({x,y,t,c,life:.9}); }
+
+/* ---------- game logic ---------- */
+function spawn(){
+  const bad = Math.random() < 0.15;
+  const t = FRUITS[Math.floor(Math.random()*FRUITS.length)];
+  S.fr.push({x:24+Math.random()*(W-48), y:-20, vy:80+S.lvl*15+Math.random()*40,
+             rot:0, vr:(Math.random()-.5)*3, bad, t});
+}
+
+function update(dt){
+  const sp = dt*260;
+  if(keys.l) S.tx -= sp;
+  if(keys.r) S.tx += sp;
+  S.tx = Math.max(34, Math.min(W-34, S.tx));
+  S.x += (S.tx - S.x) * Math.min(1, dt*12);
+
+  S.bounce = Math.max(0, S.bounce - dt*3);
+  S.mouth  = Math.max(0, S.mouth - dt);
+  S.shake  = Math.max(0, S.shake - dt*2);
+
+  S.spawnT -= dt;
+  if(S.spawnT <= 0){
+    spawn();
+    S.spawnT = Math.max(.45, 1.15 - S.lvl*.09) + Math.random()*.3;
+  }
+
+  for(const f of S.fr){ f.y += f.vy*dt; f.rot += f.vr*dt; }
+
+  S.fr = S.fr.filter(f=>{
+    if(f.y >= 392 && f.y <= 468 && Math.abs(f.x - S.x) < 40){
+      if(f.bad){
+        S.lives--; S.shake = .5;
+        burst(f.x,f.y,ROCK.c); popText(f.x,f.y,'OUCH!','#ff5252');
+      } else {
+        S.score += 10; S.catches++;
+        S.lvl = 1 + Math.floor(S.catches/8);
+        burst(f.x,f.y,f.t.c); popText(f.x,f.y,'+10','#ffd60a');
+      }
+      S.bounce = 1; S.mouth = .35;
+      return false;
+    }
+    if(f.y > H+30){
+      if(!f.bad){
+        S.lives--; S.shake = .3;
+        popText(f.x,H-40,'MISS','#ff8a80');
+      }
+      return false;
+    }
+    return true;
+  });
+
+  for(const p of S.fx){ p.x += p.vx*dt; p.y += p.vy*dt; p.vy += 500*dt; p.life -= dt; }
+  S.fx = S.fx.filter(p=>p.life > 0);
+  for(const t of S.txt){ t.y -= 40*dt; t.life -= dt; }
+  S.txt = S.txt.filter(t=>t.life > 0);
+
+  if(S.lives <= 0){
+    state = 'over';
+    best = Math.max(best, S.score);
+    showOver();
+  }
+}
+
+/* ---------- rendering ---------- */
+function draw(){
+  ctx.save();
+  if(S.shake > 0) ctx.translate((Math.random()-.5)*S.shake*14, (Math.random()-.5)*S.shake*14);
+
+  const g = ctx.createLinearGradient(0,0,0,GROUND);
+  g.addColorStop(0,'#7ec8ff'); g.addColorStop(1,'#d4f1ff');
+  ctx.fillStyle = g; ctx.fillRect(-20,-20,W+40,H+40);
+
+  drawClouds();
+  drawGround();
+
+  for(const f of S.fr) drawFruit(f);
+
+  ctx.save();
+  ctx.translate(S.x, -S.bounce*10*Math.sin(S.bounce*Math.PI));
+  drawMonkey(0, GROUND, S.mouth > 0);
+  ctx.restore();
+
+  for(const p of S.fx){
+    ctx.globalAlpha = Math.max(0,p.life/.7);
+    ctx.fillStyle = p.c; ctx.fillRect(p.x-3,p.y-3,6,6);
+  }
+  for(const t of S.txt){
+    ctx.globalAlpha = Math.max(0,t.life/.9);
+    ctx.font = 'bold 18px Arial'; ctx.textAlign = 'center';
+    ctx.lineWidth = 4; ctx.strokeStyle = '#000'; ctx.strokeText(t.t,t.x,t.y);
+    ctx.fillStyle = t.c; ctx.fillText(t.t,t.x,t.y);
+  }
+  ctx.globalAlpha = 1;
+
+  // HUD
+  ctx.fillStyle = 'rgba(0,0,0,.35)'; rr(10,10,120,36,8); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 22px Arial'; ctx.textAlign = 'left';
+  ctx.fillText('★ ' + S.score, 22, 36);
+
+  ctx.textAlign = 'center'; ctx.font = 'bold 16px Arial';
+  ctx.fillStyle = 'rgba(0,0,0,.35)'; rr(W/2-38,10,76,36,8); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.fillText('Lvl ' + S.lvl, W/2, 34);
+
+  for(let i=0;i<3;i++){
+    const alive = i < S.lives;
+    brick(W-84+i*24, 18, 18, 18, alive ? '#e53935' : '#555', alive ? '#7f1d1d' : '#333');
+  }
+  ctx.restore();
+}
+
+function frame(now){
+  const dt = Math.min(.033, (now-last)/1000);
+  last = now; T += dt;
+  if(state === 'play') update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+
+/* ---------- state + input ---------- */
+function showMenu(){
+  ttl.textContent = 'LEGO Fruit Catch';
+  msg.textContent = 'Move the monkey with your mouse, finger or arrow keys. Catch the fruit and dodge the grey rocks!';
+  btn.textContent = 'Start';
+  ov.hidden = false;
+}
+function showOver(){
+  ttl.textContent = 'Game over!';
+  msg.textContent = `Score ${S.score}  ·  Best ${best}`;
+  btn.textContent = 'Play again';
+  ov.hidden = false;
+}
+function start(){
+  if(state === 'play') return;
+  S = newState();
+  state = 'play';
+  ov.hidden = true;
+}
+
+btn.addEventListener('click', start);
+
+addEventListener('keydown', e=>{
+  if(e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.l = true;
+  if(e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keys.r = true;
+  if(e.key.startsWith('Arrow')) e.preventDefault();
+  if((e.key === ' ' || e.key === 'Enter') && state !== 'play' && e.target !== btn){
+    e.preventDefault(); start();
+  }
+});
+addEventListener('keyup', e=>{
+  if(['ArrowLeft','a','A'].includes(e.key)) keys.l = false;
+  if(['ArrowRight','d','D'].includes(e.key)) keys.r = false;
+});
+
+function pointerX(e){
+  const r = cv.getBoundingClientRect();
+  return (e.clientX - r.left) / r.width * W;
+}
+cv.addEventListener('pointerdown', e=>{ S.tx = pointerX(e); });
+addEventListener('pointermove', e=>{ if(state === 'play') S.tx = pointerX(e); });
+
+showMenu();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
