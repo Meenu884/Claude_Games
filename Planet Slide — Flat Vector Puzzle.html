@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Planet Slide — Flat Vector Puzzle</title>
+<meta name="claude:search" content="Flat vector sliding puzzle game. Rearrange tiles of a colorful planet-chain illustration on 3x3, 4x4 or 5x5 boards, with a move counter, timer, best times and click or arrow-key controls.">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);}
+html,body{height:100%;margin:0;}
+body{background:#f4f1ea;color:#1b1f4b;font-family:'Trebuchet MS','Segoe UI',sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:12px;touch-action:none;user-select:none;-webkit-user-select:none;}
+h1{margin:0;font-size:clamp(20px,4.5vw,30px);letter-spacing:.5px;}
+#bar{width:min(88vw,480px);display:flex;justify-content:space-between;font-size:15px;}
+#bar b{color:#e17055;}
+#wrap{position:relative;width:min(88vw,480px);aspect-ratio:1;}
+#board{position:absolute;inset:0;background:#2b2d6e;border-radius:14px;overflow:hidden;}
+.tile{position:absolute;overflow:hidden;border-radius:8px;box-shadow:inset 0 0 0 3px #2b2d6e;cursor:pointer;transition:left .18s ease,top .18s ease;}
+.tile svg{display:block;width:100%;height:100%;}
+#peek,#win{position:absolute;inset:0;border-radius:14px;}
+#peek{background:#1b1f4b;overflow:hidden;}
+#peek svg{width:100%;height:100%;display:block;}
+#win{background:rgba(27,31,75,.88);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;font-size:17px;}
+#win b{font-size:28px;color:#ffb703;}
+#win[hidden],#peek[hidden]{display:none;}
+#controls{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;max-width:min(88vw,480px);}
+button{font:inherit;font-size:14px;padding:8px 14px;border-radius:10px;border:2px solid #2b2d6e;background:#ffffff;color:#1b1f4b;cursor:pointer;}
+button.on{background:#ffb703;}
+button:active{transform:translateY(1px);}
+#hint{font-size:13px;opacity:.7;text-align:center;max-width:min(88vw,480px);margin:0;}
+</style>
+</head>
+<body>
+<h1>Planet Slide</h1>
+<div id="bar">
+  <span>Moves <b id="moves">0</b></span>
+  <span>Time <b id="time">0.0</b>s</span>
+  <span>Best <b id="best">–</b></span>
+</div>
+<div id="wrap">
+  <div id="board"></div>
+  <div id="peek" hidden>
+    <svg viewBox="0 0 800 800" preserveAspectRatio="xMidYMid slice"><use href="#scene"></use></svg>
+  </div>
+  <div id="win" hidden>
+    <div>Solved in <b id="winMoves">0</b> moves</div>
+    <div><b id="winTime">0.0</b> seconds</div>
+    <button id="again">Play again</button>
+  </div>
+</div>
+<div id="controls">
+  <button data-n="3">3 × 3</button>
+  <button data-n="4" class="on">4 × 4</button>
+  <button data-n="5">5 × 5</button>
+  <button id="shuffle">Shuffle</button>
+  <button id="peekBtn">Hold to peek</button>
+</div>
+<p id="hint">Click a tile in line with the gap to slide it in. Arrow keys slide the tile beside the gap. Hold P or the peek button to see the picture.</p>
+
+<svg id="defs" width="0" height="0" style="position:absolute"><defs><g id="scene"></g></defs></svg>
+
+<script>
+/* ---------- flat vector illustration (800 x 800 scene) ---------- */
+function rng(seed) {
+  return () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; };
+}
+function planet(id, cx, cy, r, base, bands, extra) {
+  let s = `<clipPath id="cp${id}"><circle cx="${cx}" cy="${cy}" r="${r}"/></clipPath>`;
+  s += `<g clip-path="url(#cp${id})"><rect x="${cx - r}" y="${cy - r}" width="${r * 2}" height="${r * 2}" fill="${base}"/>`;
+  for (const [dy, h, col] of bands) {
+    s += `<rect x="${cx - r}" y="${(cy + dy * r).toFixed(1)}" width="${r * 2}" height="${(h * r).toFixed(1)}" fill="${col}"/>`;
+  }
+  s += extra;
+  s += `<circle cx="${(cx + r * 0.45).toFixed(1)}" cy="${(cy + r * 0.1).toFixed(1)}" r="${(r * 1.05).toFixed(1)}" fill="#0c0e2e" fill-opacity=".3"/></g>`;
+  return s;
+}
+function buildScene() {
+  let s = '';
+  s += '<rect width="800" height="800" fill="#1b1f4b"/>';
+  s += '<circle cx="640" cy="160" r="300" fill="#25306a"/><circle cx="110" cy="700" r="260" fill="#221f57"/>';
+  s += '<ellipse cx="420" cy="420" rx="390" ry="250" fill="none" stroke="#ffffff" stroke-opacity=".18" stroke-width="3" stroke-dasharray="10 12" transform="rotate(-18 420 420)"/>';
+  const R = rng(7);
+  for (let i = 0; i < 120; i++) {
+    s += `<circle cx="${(R() * 800).toFixed(1)}" cy="${(R() * 800).toFixed(1)}" r="${(0.6 + R() * 1.8).toFixed(1)}" fill="#ffffff" fill-opacity="${(0.4 + R() * 0.6).toFixed(2)}"/>`;
+  }
+  s += planet(1, 270, 300, 190, '#2e86de',
+    [[-0.35, 0.12, '#7fc4f5'], [-0.05, 0.1, '#ffffff'], [0.18, 0.14, '#dbeefc'], [0.5, 0.08, '#ffffff']],
+    `<ellipse cx="200" cy="260" rx="90" ry="60" fill="#7bd389"/><ellipse cx="330" cy="370" rx="70" ry="40" fill="#57b96a"/><ellipse cx="260" cy="150" rx="40" ry="26" fill="#7bd389"/>`);
+  s += planet(2, 610, 430, 115, '#f5b041',
+    [[-0.35, 0.2, '#e59866'], [0.2, 0.14, '#d35400'], [0.55, 0.1, '#eb984e']],
+    `<circle cx="575" cy="390" r="18" fill="#dc7633"/><circle cx="650" cy="470" r="26" fill="#dc7633"/><circle cx="600" cy="500" r="12" fill="#dc7633"/>`);
+  s += planet(3, 420, 650, 85, '#aed6f1',
+    [[-0.2, 0.25, '#eaf6fb'], [0.35, 0.12, '#85c1e9']], '');
+  s += planet(4, 640, 160, 75, '#a29bfe',
+    [[-0.5, 0.15, '#6c5ce7'], [-0.05, 0.1, '#8e86ff'], [0.35, 0.18, '#6c5ce7']], '');
+  s += planet(5, 120, 100, 45, '#fdcb6e', [[0, 0.2, '#e17055']], '');
+  s += '<ellipse cx="120" cy="100" rx="78" ry="16" fill="none" stroke="#ffeaa7" stroke-width="9" transform="rotate(-15 120 100)"/>';
+  s += planet(6, 730, 700, 40, '#ff7675', [[0.2, 0.12, '#d63031']], '');
+  s += planet(7, 720, 330, 28, '#55efc4', [[-0.2, 0.1, '#00b894']], '');
+  s += planet(8, 120, 560, 24, '#dfe6e9', [],
+    '<circle cx="112" cy="552" r="5" fill="#b2bec3"/><circle cx="128" cy="568" r="4" fill="#b2bec3"/>');
+  return s;
+}
+
+/* ---------- puzzle state ---------- */
+const board = document.getElementById('board');
+const $ = id => document.getElementById(id);
+const DIRS = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
+let n = 4, grid = [], posOf = [], tiles = {};
+let moves = 0, started = false, solved = false, t0 = 0, elapsed = 0;
+const best = {};
+
+const blankId = () => n * n - 1;
+
+function swapPos(a, b) {
+  const ia = grid[a], ib = grid[b];
+  grid[a] = ib; grid[b] = ia;
+  posOf[ib] = a; posOf[ia] = b;
+}
+function isSolved() {
+  for (let id = 0; id < n * n - 1; id++) if (posOf[id] !== id) return false;
+  return true;
+}
+function shuffle() {
+  let prev = -1;
+  const steps = n * n * 40;
+  for (let k = 0; k < steps; k++) {
+    const bp = posOf[blankId()], r = Math.floor(bp / n), c = bp % n;
+    const opts = [];
+    if (r > 0) opts.push(bp - n);
+    if (r < n - 1) opts.push(bp + n);
+    if (c > 0) opts.push(bp - 1);
+    if (c < n - 1) opts.push(bp + 1);
+    const choices = opts.filter(o => o !== prev);
+    const to = choices[Math.random() * choices.length | 0];
+    prev = bp;
+    swapPos(bp, to);
+  }
+  if (isSolved()) shuffle();
+}
+
+function buildTiles() {
+  board.innerHTML = '';
+  tiles = {};
+  const s = 800 / n;
+  for (let id = 0; id < n * n - 1; id++) {
+    const el = document.createElement('div');
+    el.className = 'tile';
+    const r = Math.floor(id / n), c = id % n;
+    el.innerHTML = `<svg viewBox="${c * s} ${r * s} ${s} ${s}" preserveAspectRatio="xMidYMid slice"><use href="#scene"></use></svg>`;
+    el.addEventListener('pointerdown', e => { e.preventDefault(); onTile(id); });
+    board.appendChild(el);
+    tiles[id] = el;
+  }
+  moveTiles(false);
+}
+
+function moveTiles(animate) {
+  const size = 100 / n;
+  for (let id = 0; id < n * n - 1; id++) {
+    const p = posOf[id], r = Math.floor(p / n), c = p % n, el = tiles[id];
+    el.style.width = size + '%';
+    el.style.height = size + '%';
+    el.style.left = (c * size) + '%';
+    el.style.top = (r * size) + '%';
+    el.style.transition = animate ? '' : 'none';
+  }
+}
+
+// Slide every tile between the clicked tile and the gap, if they share a row or column.
+function slideFrom(pos) {
+  const bp = posOf[blankId()];
+  const sameRow = Math.floor(pos / n) === Math.floor(bp / n);
+  const sameCol = pos % n === bp % n;
+  if (pos === bp || !(sameRow || sameCol)) return false;
+  const step = sameRow ? Math.sign(pos - bp) : Math.sign(pos - bp) * n;
+  let cur = bp;
+  while (cur !== pos) {
+    const nxt = cur + step;
+    swapPos(cur, nxt);
+    cur = nxt;
+  }
+  moves++;
+  if (!started) { started = true; t0 = performance.now(); }
+  moveTiles(true);
+  $('moves').textContent = moves;
+  if (isSolved()) finish();
+  return true;
+}
+
+function onTile(id) {
+  if (solved) return;
+  slideFrom(posOf[id]);
+}
+
+function finish() {
+  solved = true;
+  elapsed = (performance.now() - t0) / 1000;
+  if (best[n] === undefined || elapsed < best[n]) best[n] = elapsed;
+  $('winMoves').textContent = moves;
+  $('winTime').textContent = elapsed.toFixed(1);
+  $('win').hidden = false;
+  updateBest();
+}
+
+function updateBest() {
+  $('best').textContent = best[n] !== undefined ? best[n].toFixed(1) + 's' : '–';
+}
+
+function newGame() {
+  const N = n * n;
+  grid = [...Array(N).keys()];
+  posOf = [...Array(N).keys()];
+  shuffle();
+  moves = 0; started = false; solved = false; elapsed = 0;
+  buildTiles();
+  $('win').hidden = true;
+  $('moves').textContent = '0';
+  $('time').textContent = '0.0';
+  updateBest();
+}
+
+function setSize(k) {
+  n = k;
+  document.querySelectorAll('[data-n]').forEach(b => b.classList.toggle('on', +b.dataset.n === n));
+  newGame();
+}
+
+/* ---------- peek ---------- */
+const peekEl = $('peek');
+const showPeek = () => { peekEl.hidden = false; };
+const hidePeek = () => { peekEl.hidden = true; };
+$('peekBtn').addEventListener('pointerdown', e => { e.preventDefault(); showPeek(); });
+addEventListener('pointerup', hidePeek);
+addEventListener('pointercancel', hidePeek);
+
+/* ---------- controls ---------- */
+document.querySelectorAll('[data-n]').forEach(b => {
+  b.addEventListener('click', () => setSize(+b.dataset.n));
+});
+$('shuffle').addEventListener('click', newGame);
+$('again').addEventListener('click', newGame);
+
+addEventListener('keydown', e => {
+  if (e.code === 'KeyP') { if (!e.repeat) showPeek(); return; }
+  if (!DIRS[e.key]) return;
+  e.preventDefault();
+  if (solved) return;
+  const [dr, dc] = DIRS[e.key];
+  const bp = posOf[blankId()], br = Math.floor(bp / n), bc = bp % n;
+  const tr = br - dr, tc = bc - dc;          // tile that slides into the gap
+  if (tr < 0 || tr >= n || tc < 0 || tc >= n) return;
+  slideFrom(tr * n + tc);
+});
+addEventListener('keyup', e => { if (e.code === 'KeyP') hidePeek(); });
+addEventListener('blur', hidePeek);
+
+/* ---------- boot ---------- */
+$('scene').innerHTML = buildScene();
+$('scene').parentNode.parentNode.style.display = 'block';
+newGame();
+
+function frame() {
+  if (started && !solved) elapsed = (performance.now() - t0) / 1000;
+  $('time').textContent = elapsed.toFixed(1);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

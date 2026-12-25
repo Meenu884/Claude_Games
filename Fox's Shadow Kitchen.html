@@ -1,0 +1,540 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Fox's Shadow Kitchen</title>
+<meta name="claude:search" content="Shadow puppet cooking game set behind a glowing paper screen. A silhouette fox chef cooks orders for forest animal guests by adding ingredients, stirring a pot and serving dishes before patience runs out. Play with the keyboard or touch.">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);}
+html,body{height:100%;margin:0;}
+body{background:#120804;color:#f4e6cf;font-family:Georgia,'Times New Roman',serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;touch-action:none;user-select:none;-webkit-user-select:none;overflow:hidden;}
+#hud{width:min(96vw,800px);display:flex;justify-content:space-between;font-size:clamp(12px,2.8vw,17px);letter-spacing:1px;}
+#hud b{color:#ffb347;}
+#stage{position:relative;width:min(96vw,800px);aspect-ratio:8/5;}
+canvas{width:100%;height:100%;display:block;border:4px solid #3a1c0c;background:#000;box-shadow:0 0 40px rgba(255,150,60,.25);}
+#msg{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;background:rgba(18,8,4,.6);text-align:center;font-size:clamp(12px,2.8vw,17px);line-height:1.6;padding:12px;cursor:pointer;}
+#msg h1{margin:0;font-size:clamp(20px,5.5vw,36px);color:#ffb347;letter-spacing:2px;}
+#msg p{margin:0;}
+#hint{font-size:clamp(11px,2.4vw,14px);opacity:.75;text-align:center;}
+</style>
+</head>
+<body>
+<div id="hud">
+  <span>POINTS <b id="score">0</b></span>
+  <span>BEST <b id="best">0</b></span>
+  <span id="lives">♥♥♥</span>
+</div>
+<div id="stage">
+  <canvas id="c" width="800" height="500"></canvas>
+  <div id="msg"></div>
+</div>
+<div id="hint">1–6 add ingredients · hold Space or the pot to stir · tap a guest to serve · Q tosses the dish</div>
+
+<script>
+const W = 800, H = 500, INK = '#0c0503';
+const TYPES = ['acorn', 'mushroom', 'berry', 'fish', 'honey', 'carrot'];
+const KINDS = ['rabbit', 'owl', 'badger', 'crow'];
+const SLOT_X = [470, 590, 710];
+const ORDER_TIME = 36;                       // seconds of patience per order
+const POT = { x: 300, y: 332 };
+const DISH_POS = { x: 112, y: 352 };
+const TILE_X = 200, TILE_Y = 448, TILE_W = 60, TILE_STEP = 68;
+const TAU = Math.PI * 2;
+
+const cv = document.getElementById('c');
+const mctx = cv.getContext('2d');
+const PL = document.createElement('canvas');   // puppet layer: black silhouettes with cut-outs
+PL.width = W; PL.height = H;
+const p = PL.getContext('2d');
+const $ = id => document.getElementById(id);
+const msg = $('msg');
+
+/* ---------- backlit screen (static) ---------- */
+function buildBG() {
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const b = c.getContext('2d');
+  const gr = b.createRadialGradient(400, 260, 20, 400, 260, 560);
+  gr.addColorStop(0, '#ffd98a');
+  gr.addColorStop(0.35, '#e8912c');
+  gr.addColorStop(0.7, '#8a3510');
+  gr.addColorStop(1, '#1e0b04');
+  b.fillStyle = gr;
+  b.fillRect(0, 0, W, H);
+  b.fillStyle = 'rgba(20,8,2,0.35)';
+  b.fillRect(0, 428, W, H - 428);
+  return c;
+}
+const BGC = buildBG();
+
+/* ---------- puppet drawing helpers (on layer p) ---------- */
+function E(x, y, rx, ry) { p.beginPath(); p.ellipse(x, y, rx, ry, 0, 0, TAU); p.fill(); }
+function D(x, y, r) { E(x, y, r, r); }
+function T(a, b, c, d, e, f) { p.beginPath(); p.moveTo(a, b); p.lineTo(c, d); p.lineTo(e, f); p.closePath(); p.fill(); }
+function stroke(pts, w) {
+  p.lineWidth = w; p.lineCap = 'round'; p.lineJoin = 'round';
+  p.strokeStyle = INK;
+  p.beginPath();
+  p.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) p.lineTo(pts[i][0], pts[i][1]);
+  p.stroke();
+}
+// everything inside fn is cut out of the silhouette, so the glowing screen shows through
+function cut(fn) {
+  p.save();
+  p.globalCompositeOperation = 'destination-out';
+  fn();
+  p.restore();
+}
+// two-bone IK: returns [elbowX, elbowY, handX, handY]
+function ik(sx, sy, tx, ty, L1, L2, bend) {
+  const dx = tx - sx, dy = ty - sy;
+  let d = Math.max(1, Math.hypot(dx, dy));
+  d = Math.min(d, L1 + L2 - 0.5);
+  const a = Math.atan2(dy, dx);
+  const cosA = (L1 * L1 + d * d - L2 * L2) / (2 * L1 * d);
+  const ang = Math.acos(Math.max(-1, Math.min(1, cosA)));
+  return [
+    sx + L1 * Math.cos(a + bend * ang), sy + L1 * Math.sin(a + bend * ang),
+    sx + d * Math.cos(a), sy + d * Math.sin(a)
+  ];
+}
+
+/* ---------- ingredient silhouettes ---------- */
+function icon(type, x, y, s) {
+  p.save();
+  p.translate(x, y);
+  p.scale(s, s);
+  switch (type) {
+    case 'acorn':    E(0, 4, 8, 9); E(0, -6, 10, 5); break;
+    case 'mushroom': E(0, -4, 14, 9); p.fillRect(-5, -4, 10, 15); break;
+    case 'berry':    D(-7, -2, 5.5); D(7, -2, 5.5); D(0, 7, 5.5); D(0, -9, 4); break;
+    case 'fish':     E(-2, 0, 12, 7); T(8, 0, 19, -7, 19, 7); break;
+    case 'honey':    D(0, 5, 9); T(0, -14, -9, 5, 9, 5); break;
+    case 'carrot':   T(-8, -8, 8, -8, 0, 14); E(-4, -12, 3, 6); E(4, -12, 3, 6); break;
+  }
+  p.restore();
+}
+
+/* ---------- scenery ---------- */
+function curtains() {
+  p.fillStyle = INK;
+  p.beginPath(); p.moveTo(0, 0);
+  for (let y = 0; y <= H; y += 10) p.lineTo(70 + Math.sin(t * 1.1 + y * 0.03) * 6 - y * 0.02, y);
+  p.lineTo(0, H); p.closePath(); p.fill();
+  p.beginPath(); p.moveTo(W, 0);
+  for (let y = 0; y <= H; y += 10) p.lineTo(W - 70 - Math.sin(t * 1.1 + y * 0.03 + 2) * 6 + y * 0.02, y);
+  p.lineTo(W, H); p.closePath(); p.fill();
+  p.fillRect(0, 0, W, 22);
+  for (let x = 0; x <= W; x += 80) { p.beginPath(); p.arc(x + 40, 22, 40, 0, Math.PI); p.fill(); }
+}
+
+function drawShelf() {
+  TYPES.forEach((tp, i) => {
+    const x = TILE_X + i * TILE_STEP, y = TILE_Y;
+    p.fillStyle = INK;
+    p.fillRect(x, y, TILE_W, 40);
+    cut(() => icon(tp, x + TILE_W / 2, y + 20, 0.75));
+  });
+}
+
+function drawPot() {
+  const { x, y } = POT;
+  p.fillStyle = INK;
+  // stove with glowing flame tongues
+  p.fillRect(236, 404, 128, 28);
+  cut(() => {
+    for (let k = 0; k < 8; k++) {
+      const fx = 246 + k * 13;
+      p.beginPath();
+      p.moveTo(fx, 418);
+      p.quadraticCurveTo(fx + 4, 410 + Math.sin(t * 10 + k) * 2, fx + 6, 405);
+      p.quadraticCurveTo(fx + 8, 412, fx + 12, 418);
+      p.closePath(); p.fill();
+    }
+  });
+  // pot body, rim, handles
+  p.fillStyle = INK;
+  p.beginPath();
+  p.moveTo(254, y); p.lineTo(256, 384);
+  p.quadraticCurveTo(300, 400, 344, 384);
+  p.lineTo(346, y); p.closePath(); p.fill();
+  E(x, y, 48, 10);
+  p.fillRect(236, y - 4, 18, 8);
+  p.fillRect(346, y - 4, 18, 8);
+  // glowing opening with the ingredients silhouetted inside
+  cut(() => E(x, y, 40, 8));
+  pot.forEach((tp, i) => icon(tp, x + (i - (pot.length - 1) / 2) * 22, y + 1, 0.5));
+  // cooking progress meter
+  p.fillStyle = INK;
+  p.fillRect(252, 292, 96, 6);
+  cut(() => p.fillRect(252, 292, 96 * cook, 6));
+  // steam
+  if (pot.length || dish) {
+    p.strokeStyle = INK; p.lineWidth = 2.5; p.lineCap = 'round';
+    for (let k = 0; k < 3; k++) {
+      const sx = 276 + k * 24;
+      p.beginPath(); p.moveTo(sx, 284);
+      for (let s = 1; s <= 10; s++) p.lineTo(sx + Math.sin(t * 3 + s * 0.8 + k) * 4, 284 - s * 6);
+      p.stroke();
+    }
+  }
+}
+
+function drawDish(x, y, items) {
+  p.fillStyle = INK;
+  p.beginPath(); p.ellipse(x, y, 26, 12, 0, 0, Math.PI); p.fill();   // bowl
+  E(x, y - 2, 26, 7);                                                 // rim
+  cut(() => E(x, y - 3, 21, 5));
+  items.forEach((tp, i) => icon(tp, x + (i - (items.length - 1) / 2) * 14, y - 3, 0.45));
+}
+
+/* ---------- the fox chef ---------- */
+function drawChef() {
+  const bob = Math.sin(t * 2) * 1.2;
+  const hx = 190, hy = 240 + bob, bx = 190, by = 330 + bob;
+  const sway = Math.sin(t * 2.2) * 6;
+  p.fillStyle = INK; p.strokeStyle = INK;
+
+  stroke([[160, by + 26], [110, by + 4], [84, by + 30 + sway * 0.5], [70, by + 62 + sway]], 18); // tail
+  stroke([[178, by + 36], [170, 430]], 13);                                                      // legs
+  stroke([[202, by + 36], [212, 430]], 13);
+  E(bx, by, 34, 50);                                                                              // body
+  T(hx - 24, hy - 12, hx - 26, hy - 52, hx - 4, hy - 24);                                         // ears
+  T(hx + 6, hy - 24, hx + 24, hy - 50, hx + 26, hy - 12);
+  D(hx, hy, 30);                                                                                  // head
+  E(hx + 20, hy + 10, 16, 10);                                                                    // muzzle
+  cut(() => { D(hx - 4, hy - 6, 3.5); D(hx + 12, hy - 6, 3.5); });                                // eyes
+
+  // arms: right holds the ladle, left holds the dish
+  const [erx, ery, hrx, hry] = ik(bx + 24, by - 62, arm.r[0], arm.r[1], 52, 52, 1);
+  stroke([[bx + 24, by - 62], [erx, ery], [hrx, hry]], 11);
+  stroke([[hrx, hry], [hrx + 2, hry + 30]], 4);
+  E(hrx + 2, hry + 34, 6, 4);
+  const [elx, ely, hlx, hly] = ik(bx - 26, by - 62, arm.l[0], arm.l[1], 52, 52, -1);
+  stroke([[bx - 26, by - 62], [elx, ely], [hlx, hly]], 11);
+}
+
+/* ---------- guests ---------- */
+function drawCustomer(c) {
+  const happy = c.state === 'happy', angry = c.state === 'angry';
+  const bob = happy ? -Math.abs(Math.sin(c.timer * 9)) * 10 : Math.sin(t * 2 + c.slot) * 1.2;
+  const shake = angry ? Math.sin(c.timer * 28) * 3 : 0;
+  const cx = c.x + shake, by = 330 + bob, hy = 280 + bob;
+  p.fillStyle = INK; p.strokeStyle = INK;
+
+  stroke([[cx - 9, 364 + bob], [cx - 10, 420]], 10);
+  stroke([[cx + 9, 364 + bob], [cx + 10, 420]], 10);
+  E(cx, by, 24, 38);
+
+  switch (c.kind) {
+    case 'rabbit':
+      E(cx - 9, hy - 42, 6, 20); E(cx + 9, hy - 42, 6, 20); D(cx, hy, 21); break;
+    case 'owl':
+      T(cx - 22, hy - 8, cx - 18, hy - 30, cx - 4, hy - 16);
+      T(cx + 22, hy - 8, cx + 18, hy - 30, cx + 4, hy - 16);
+      D(cx, hy, 25); break;
+    case 'badger':
+      D(cx, hy, 23); D(cx - 16, hy - 12, 5); D(cx + 16, hy - 12, 5); break;
+    case 'crow':
+      D(cx, hy, 20); T(cx + 16, hy - 4, cx + 34, hy + 2, cx + 16, hy + 8); break;
+  }
+
+  cut(() => {
+    if (c.kind === 'owl') { D(cx - 9, hy - 2, 6); D(cx + 9, hy - 2, 6); }
+    else { D(cx - 8, hy - 3, 3.5); D(cx + 8, hy - 3, 3.5); }
+  });
+  cut(() => {
+    p.lineWidth = 2.5; p.lineCap = 'round';
+    p.beginPath();
+    if (happy) p.arc(cx, hy + 9, 6, 0.2, Math.PI - 0.2);
+    else p.arc(cx, hy + 14, 5, Math.PI + 0.3, -0.3);
+    p.stroke();
+  });
+
+  // arms
+  const sR = [cx + 20, by - 18], sL = [cx - 20, by - 18];
+  let rT, lT;
+  if (c.state === 'wait') { rT = [cx + 16, 206]; lT = [cx - 30, by + 40]; }
+  else if (happy) { rT = [cx + 30, 200 + bob]; lT = [cx - 30, 200 + bob]; }
+  else { rT = [cx + 28, by + 10]; lT = [cx - 28, by + 10]; }
+  const [erx, ery, hrx, hry] = ik(sR[0], sR[1], rT[0], rT[1], 38, 38, 1);
+  const [elx, ely, hlx, hly] = ik(sL[0], sL[1], lT[0], lT[1], 38, 38, -1);
+  stroke([sR, [erx, ery], [hrx, hry]], 9);
+  stroke([sL, [elx, ely], [hlx, hly]], 9);
+
+  // order bubble while waiting
+  if (c.state === 'wait') {
+    const n = c.order.length, w = 44 + n * 26, bx = cx - 6, bcy = 190;
+    p.fillStyle = INK;
+    E(bx, bcy, w / 2, 24);
+    D(cx - 8, 226, 5);
+    D(cx - 12, 240, 3);
+    cut(() => c.order.forEach((tp, k) => icon(tp, bx - (n - 1) * 13 + k * 26, bcy - 2, 0.62)));
+    cut(() => p.fillRect(bx - (w - 30) / 2, bcy + 14, (w - 30) * Math.max(0, c.patience), 4));
+  }
+}
+
+/* ---------- state ---------- */
+let state = 'title', score = 0, best = 0, lives = 3;
+let pot = [], cook = 0, dish = null, flies = [], texts = [], dishAnim = null;
+let slots = [null, null, null], slotDelay = [0, 0.8, 1.6];
+let stirKey = false, pointerStir = false, overAt = 0, t = 0;
+const arm = { r: [292, 340], l: [150, 352] };
+
+function sameItems(a, b) {
+  return a.length === b.length && a.slice().sort().join() === b.slice().sort().join();
+}
+function makeOrder() {
+  const n = score < 40 ? 2 : (Math.random() < 0.5 ? 2 : 3);
+  return TYPES.slice().sort(() => Math.random() - 0.5).slice(0, n);
+}
+function newCustomer(i) {
+  return {
+    kind: KINDS[Math.random() * KINDS.length | 0], order: makeOrder(),
+    patience: 1, state: 'wait', timer: 0, x: SLOT_X[i], slot: i
+  };
+}
+function flash(text, x, y) { texts.push({ text, x, y, life: 1.6 }); }
+function updateHud() {
+  $('score').textContent = score;
+  $('best').textContent = best;
+  const hp = Math.max(0, lives);
+  $('lives').textContent = '♥'.repeat(hp) + '♡'.repeat(3 - hp);
+}
+function show(html) { msg.innerHTML = html; msg.style.display = 'flex'; }
+function hide() { msg.style.display = 'none'; }
+function isStirring() { return state === 'play' && (stirKey || pointerStir); }
+
+function start() {
+  state = 'play';
+  score = 0; lives = 3;
+  pot = []; cook = 0; dish = null; flies = []; texts = []; dishAnim = null;
+  slots = [null, null, null]; slotDelay = [0.2, 1.0, 1.8];
+  pointerStir = false; stirKey = false;
+  hide(); updateHud();
+}
+function gameOver() {
+  state = 'over';
+  overAt = performance.now();
+  pointerStir = false; stirKey = false;
+  if (score > best) best = score;
+  updateHud();
+  show(`<h1>THE SHOW IS OVER</h1><p>Points: ${score}</p><p>Press Space or tap here to cook again</p>`);
+}
+function act() {
+  if (state === 'title') start();
+  else if (state === 'over' && performance.now() - overAt > 700) start();
+}
+
+function addIngredient(tp) {
+  if (state !== 'play') return;
+  if (dish) { flash('Serve or toss the dish first', POT.x, 270); return; }
+  if (pot.length >= 3) { flash('Pot is full, stir it!', POT.x, 270); return; }
+  flies.push({ type: tp, t: 0, fx: TILE_X + TYPES.indexOf(tp) * TILE_STEP + TILE_W / 2, fy: TILE_Y + 20 });
+  pot.push(tp);
+}
+
+function serve(i) {
+  const c = slots[i];
+  if (!c || c.state !== 'wait') return;
+  if (!dish) { flash('Cook something first!', c.x, 120); return; }
+  if (sameItems(dish.items, c.order)) {
+    const pts = 10 + Math.round(c.patience * 10);
+    score += pts;
+    c.state = 'happy'; c.timer = 0;
+    dishAnim = { items: dish.items, t: 0, tx: c.x - 8, ty: 300 };
+    dish = null;
+    flash(`+${pts} Delicious!`, c.x, 120);
+    if (score > best) best = score;
+    updateHud();
+  } else {
+    c.patience -= 0.2;
+    flash('Not that one!', c.x, 120);
+  }
+}
+
+function onPress(x, y) {
+  if (dish && Math.hypot(x - DISH_POS.x, y - DISH_POS.y) < 34) {
+    dish = null;
+    flash('Tossed', DISH_POS.x, DISH_POS.y - 40);
+    return;
+  }
+  for (let i = 0; i < TYPES.length; i++) {
+    const tx = TILE_X + i * TILE_STEP;
+    if (x >= tx && x <= tx + TILE_W && y >= TILE_Y && y <= TILE_Y + 40) { addIngredient(TYPES[i]); return; }
+  }
+  for (let i = 0; i < 3; i++) {
+    const c = slots[i];
+    if (c && Math.abs(x - c.x) < 50 && y > 150 && y < 430) { serve(i); return; }
+  }
+  if (x >= 236 && x <= 364 && y >= 280 && y <= 410) pointerStir = true;
+}
+
+function update(dt) {
+  // guests: spawn, count down patience, leave
+  for (let i = 0; i < 3; i++) {
+    if (!slots[i]) {
+      slotDelay[i] -= dt;
+      if (slotDelay[i] <= 0) slots[i] = newCustomer(i);
+      continue;
+    }
+    const c = slots[i];
+    c.timer += dt;
+    if (c.state === 'wait') {
+      c.patience -= dt / ORDER_TIME;
+      if (c.patience <= 0) {
+        c.state = 'angry'; c.timer = 0;
+        lives--;
+        flash('Too slow!', c.x, 120);
+        updateHud();
+        if (lives <= 0) { gameOver(); return; }
+      }
+    } else if (c.timer > 1.6) {
+      slots[i] = null;
+      slotDelay[i] = 0.6 + Math.random() * 0.8;
+    }
+  }
+
+  // cooking: hold to stir the pot until it is ladled into a bowl
+  if (isStirring() && pot.length && !dish) {
+    cook += dt / 2.4;
+    if (cook >= 1) {
+      dish = { items: pot.slice().sort() };
+      pot = []; cook = 0;
+      flash('Ladled!', DISH_POS.x + 20, DISH_POS.y - 40);
+    }
+  } else {
+    cook = Math.max(0, cook - dt * 0.3);
+  }
+
+  for (const f of flies) f.t += dt * 2.2;
+  flies = flies.filter(f => f.t < 1);
+  if (dishAnim) { dishAnim.t += dt * 1.6; if (dishAnim.t >= 1) dishAnim = null; }
+  for (const f of texts) { f.life -= dt; f.y -= 16 * dt; }
+  texts = texts.filter(f => f.life > 0);
+}
+
+function animateArms(dt) {
+  const k = 1 - Math.pow(0.001, dt);
+  const rT = isStirring() ? [300 + Math.cos(t * 9) * 18, 322 + Math.sin(t * 9) * 5] : [292, 342];
+  const lT = (dish || dishAnim) ? [DISH_POS.x + 10, DISH_POS.y - 6] : [150, 352];
+  arm.r[0] += (rT[0] - arm.r[0]) * k; arm.r[1] += (rT[1] - arm.r[1]) * k;
+  arm.l[0] += (lT[0] - arm.l[0]) * k; arm.l[1] += (lT[1] - arm.l[1]) * k;
+}
+
+/* ---------- render ---------- */
+function render() {
+  mctx.drawImage(BGC, 0, 0);
+
+  // flickering stove light
+  const fl = Math.sin(t * 7) * 0.03 + Math.sin(t * 13) * 0.02;
+  const g2 = mctx.createRadialGradient(POT.x, POT.y + 40, 10, POT.x, POT.y + 40, 240);
+  g2.addColorStop(0, `rgba(255,226,140,${0.35 + fl})`);
+  g2.addColorStop(1, 'rgba(255,200,100,0)');
+  mctx.fillStyle = g2;
+  mctx.fillRect(0, 0, W, H);
+
+  // build the silhouette layer
+  p.setTransform(1, 0, 0, 1, 0, 0);
+  p.globalCompositeOperation = 'source-over';
+  p.clearRect(0, 0, W, H);
+  p.fillStyle = INK; p.strokeStyle = INK;
+  curtains();
+  drawShelf();
+  drawPot();
+  drawChef();
+  for (const c of slots) if (c) drawCustomer(c);
+  if (dish) drawDish(DISH_POS.x, DISH_POS.y, dish.items);
+  if (dishAnim) {
+    const e = 1 - Math.pow(1 - dishAnim.t, 3);
+    drawDish(
+      DISH_POS.x + (dishAnim.tx - DISH_POS.x) * e,
+      DISH_POS.y + (dishAnim.ty - DISH_POS.y) * e,
+      dishAnim.items
+    );
+  }
+  for (const f of flies) {
+    const e = f.t;
+    const x = f.fx + (POT.x - f.fx) * e;
+    const y = f.fy + (POT.y - f.fy) * e - Math.sin(Math.PI * e) * 40;
+    p.fillStyle = INK;
+    icon(f.type, x, y, 0.7);
+  }
+  mctx.drawImage(PL, 0, 0);
+
+  // key labels on the shelf
+  mctx.font = 'bold 14px Georgia, serif';
+  mctx.fillStyle = '#ffe3b0';
+  TYPES.forEach((_, i) => mctx.fillText(String(i + 1), TILE_X + i * TILE_STEP + 5, TILE_Y + 14));
+
+  // floating feedback text
+  mctx.textAlign = 'center';
+  mctx.font = 'bold 18px Georgia, serif';
+  for (const f of texts) {
+    mctx.globalAlpha = Math.min(1, f.life);
+    mctx.lineWidth = 5;
+    mctx.strokeStyle = '#fff1cf';
+    mctx.strokeText(f.text, f.x, f.y);
+    mctx.fillStyle = '#2a0e04';
+    mctx.fillText(f.text, f.x, f.y);
+  }
+  mctx.globalAlpha = 1;
+  mctx.textAlign = 'left';
+}
+
+/* ---------- input ---------- */
+function toCanvas(e) {
+  const r = cv.getBoundingClientRect();
+  return [(e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height];
+}
+cv.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  if (state !== 'play') { act(); return; }
+  const [x, y] = toCanvas(e);
+  onPress(x, y);
+});
+msg.addEventListener('pointerdown', e => { e.preventDefault(); act(); });
+addEventListener('pointerup', () => { pointerStir = false; });
+addEventListener('pointercancel', () => { pointerStir = false; });
+
+addEventListener('keydown', e => {
+  if (e.code === 'Space') {
+    e.preventDefault();
+    if (state !== 'play') { if (!e.repeat) act(); }
+    else stirKey = true;
+    return;
+  }
+  if (state !== 'play') return;
+  const m = /^(Digit|Numpad)([1-6])$/.exec(e.code);
+  if (m) { addIngredient(TYPES[+m[2] - 1]); return; }
+  if (e.code === 'KeyQ' && dish) {
+    dish = null;
+    flash('Tossed', DISH_POS.x, DISH_POS.y - 40);
+  }
+});
+addEventListener('keyup', e => { if (e.code === 'Space') stirKey = false; });
+addEventListener('blur', () => { stirKey = false; pointerStir = false; });
+
+/* ---------- loop ---------- */
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+  t += dt;
+  if (state === 'play') update(dt);
+  animateArms(dt);
+  render();
+  requestAnimationFrame(loop);
+}
+
+updateHud();
+show(`<h1>FOX'S SHADOW KITCHEN</h1>
+  <p>Cook for the forest guests before their patience runs out.</p>
+  <p>1–6 add ingredients · hold Space or the pot to stir<br>tap a guest to serve · Q tosses the dish</p>
+  <p>Press Space or tap here to start</p>`);
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
